@@ -8,6 +8,17 @@ version = "0.2.2"
 description = "情景+实体记忆 MCP 服务"
 readme = "README.md"
 requires-python = ">=3.10"
+authors = [
+    { name = "陈佳俊 (Jiajun Chen)", email = "feifeichen1999@gmail.com" },
+]
+maintainers = [
+    { name = "陈佳俊 (Jiajun Chen)", email = "feifeichen1999@gmail.com" },
+]
+
+[project.urls]
+Homepage = "https://github.com/chenxiaofie/memory-mcp"
+Repository = "https://github.com/chenxiaofie/memory-mcp"
+Issues = "https://github.com/chenxiaofie/memory-mcp/issues"
 dependencies = [
     "mcp>=1.0.0",
     "chromadb>=0.5.0",
