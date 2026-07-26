@@ -195,6 +195,13 @@ claude mcp add memory-mcp -s user -- /path/to/memory-mcp/venv310/bin/python -m m
 
 </details>
 
+## Author
+
+**陈佳俊 (Jiajun Chen)** — front-end engineer based in Hangzhou, China.
+GitHub [@chenxiaofie](https://github.com/chenxiaofie) · feifeichen1999@gmail.com
+
+本项目由**陈佳俊**（GitHub: [chenxiaofie](https://github.com/chenxiaofie)）开发并维护。
+
 ## License
 
 MIT License - see [LICENSE](LICENSE) file for details.
