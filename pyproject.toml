@@ -15,16 +15,17 @@ maintainers = [
     { name = "陈佳俊 (Jiajun Chen)", email = "feifeichen1999@gmail.com" },
 ]
 
-[project.urls]
-Homepage = "https://github.com/chenxiaofie/memory-mcp"
-Repository = "https://github.com/chenxiaofie/memory-mcp"
-Issues = "https://github.com/chenxiaofie/memory-mcp/issues"
 dependencies = [
     "mcp>=1.0.0",
     "chromadb>=0.5.0",
     "sentence-transformers>=2.3.0",
     "pydantic>=2.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/chenxiaofie/memory-mcp"
+Repository = "https://github.com/chenxiaofie/memory-mcp"
+Issues = "https://github.com/chenxiaofie/memory-mcp/issues"
 
 [project.scripts]
 memory-mcp = "memory_mcp.server:run"
