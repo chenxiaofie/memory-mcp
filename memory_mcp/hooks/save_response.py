@@ -1,99 +1,58 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
-"""
-保存 Assistant 回复到记忆系统
-由 Claude Code Stop Hook 调用
-"""
+"""保存 Claude 的回复，由 Stop hook 调用。只写文件，不加载向量库"""
 
-import sys
 import json
 import os
-import io
+import sys
 
-# Windows 下设置 stdin/stdout 为 UTF-8 编码
-if sys.platform == 'win32':
-    sys.stdin = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8', errors='replace')
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8', errors='replace')
+from memory_mcp.hooks._common import log_error, read_hook_input
+from memory_mcp.sessions import SessionStore, resolve_project_path
 
-from memory_mcp.memory import MemoryManager
+# 长会话的 transcript 可达上百 MB，只读末尾
+TAIL_BYTES = 2 * 1024 * 1024
 
 
-def extract_last_assistant_message(transcript_path: str) -> str:
-    """从 transcript 文件提取最后一条 assistant 消息"""
+def last_assistant_text(transcript_path: str) -> str:
+    """transcript 末尾最后一条带文字的 assistant 消息"""
     if not transcript_path or not os.path.exists(transcript_path):
         return ""
+    with open(transcript_path, "rb") as f:
+        size = f.seek(0, os.SEEK_END)
+        f.seek(max(0, size - TAIL_BYTES))
+        lines = f.read().decode("utf-8", errors="replace").splitlines()
 
-    last_assistant_content = ""
-
-    try:
-        with open(transcript_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                if not line.strip():
-                    continue
-                try:
-                    entry = json.loads(line)
-                    # 查找 assistant 类型的消息
-                    if entry.get("type") == "assistant":
-                        # 提取文本内容
-                        message = entry.get("message", {})
-                        content_parts = message.get("content", [])
-
-                        text_parts = []
-                        for part in content_parts:
-                            if isinstance(part, dict) and part.get("type") == "text":
-                                text_parts.append(part.get("text", ""))
-                            elif isinstance(part, str):
-                                text_parts.append(part)
-
-                        if text_parts:
-                            last_assistant_content = "\n".join(text_parts)
-                except json.JSONDecodeError:
-                    continue
-    except Exception:
-        pass
-
-    return last_assistant_content
+    for line in reversed(lines):
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # 开头可能是半行
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            continue
+        content = entry.get("message", {}).get("content", [])
+        if isinstance(content, str):
+            content = [content]
+        parts = [
+            part if isinstance(part, str) else part.get("text", "")
+            for part in content
+            if isinstance(part, str) or part.get("type") == "text"
+        ]
+        text = "\n".join(p for p in parts if p)
+        if text:
+            return text
+    return ""
 
 
 def main():
-    # 从 stdin 读取 hook 输入
     try:
-        input_data = sys.stdin.read()
-        if not input_data:
-            sys.exit(0)
-
-        hook_input = json.loads(input_data)
-        transcript_path = hook_input.get("transcript_path", "")
-
-        if not transcript_path:
-            sys.exit(0)
-
-        # 提取最后一条 assistant 消息
-        content = extract_last_assistant_message(transcript_path)
-
-        if not content:
-            sys.exit(0)
-
-        # 限制长度，避免过大
-        if len(content) > 5000:
-            content = content[:5000] + "\n...[truncated]"
-
-        # 获取项目路径
-        # 优先使用 os.getcwd()，因为 hook 传入的 cwd 在 Windows 上可能有中文编码问题
-        actual_cwd = os.getcwd()
-        hook_cwd = hook_input.get("cwd", "")
-        project_path = actual_cwd or hook_cwd or os.environ.get("CLAUDE_PROJECT_DIR", "")
-
-        # 初始化记忆管理器
-        manager = MemoryManager(project_path=project_path)
-
-        # 保存 assistant 消息
-        manager.cache_message("assistant", content)
-
+        hook_input = read_hook_input()
+        text = hook_input.get("last_assistant_message") or last_assistant_text(
+            hook_input.get("transcript_path", "")
+        )
+        if text.strip():
+            store = SessionStore(resolve_project_path(hook_input))
+            store.append(hook_input.get("session_id") or "unknown", "assistant", text)
     except Exception as e:
-        # 出错时静默失败，不阻塞
-        pass
-
+        log_error("Stop", e)
     sys.exit(0)
 
 

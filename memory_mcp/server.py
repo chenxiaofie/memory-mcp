@@ -18,6 +18,7 @@ from mcp.types import (
 )
 
 from .memory import MemoryManager
+from .sessions import resolve_project_path
 
 
 
@@ -94,9 +95,32 @@ def get_manager() -> MemoryManager:
         with _manager_lock:
             # 双重检查锁定
             if memory_manager is None:
-                project_path = os.environ.get("CLAUDE_PROJECT_ROOT", os.getcwd())
+                project_path = os.environ.get("CLAUDE_PROJECT_ROOT") or resolve_project_path()
                 memory_manager = MemoryManager(project_path=project_path)
     return memory_manager
+
+
+# 每隔多久检查一次有没有可归档的情景（秒）
+ARCHIVE_INTERVAL = 60
+
+
+def start_archiver():
+    """后台归档已结束的情景。编码器就绪前不动，避免拖慢启动"""
+    import time
+    from .vector import is_encoder_ready
+
+    def run_archiver():
+        while True:
+            try:
+                if is_encoder_ready():
+                    count = get_manager().archive_finished()
+                    if count:
+                        print(f"[memory-mcp] Archived {count} episode(s)", file=sys.stderr)
+            except Exception as e:
+                print(f"[memory-mcp] Archive error: {e}", file=sys.stderr)
+            time.sleep(ARCHIVE_INTERVAL if is_encoder_ready() else 2)
+
+    threading.Thread(target=run_archiver, daemon=True, name="archiver").start()
 
 
 # ==================== 工具定义 ====================
@@ -637,6 +661,7 @@ async def main():
     try:
         # 后台预热：不阻塞服务启动，模型在后台线程加载
         warmup_background()
+        start_archiver()
 
         async with stdio_server() as (read_stream, write_stream):
             await server.run(

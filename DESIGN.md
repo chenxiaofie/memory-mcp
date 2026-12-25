@@ -68,7 +68,7 @@ Claude Code 存在**上下文丢失问题**：
 ├── user_db/                         ├── project_db/
 │   └── chroma.sqlite3               │   └── chroma.sqlite3
 │                                    ├── message_cache.jsonl
-│                                    ├── active_episode.json
+│                                    ├── sessions/
 │                                    └── pending_entities.json
 │
 ├── Preference (个人偏好)             ├── Decision (项目决策)
@@ -94,130 +94,36 @@ Claude Code 存在**上下文丢失问题**：
 
 ## 3. 实现架构
 
-### 3.1 基于 4 个 Hooks 自动化
+### 3.1 Hook 只记录，服务负责归档
 
-Memory MCP 通过 4 个 Claude Code Hooks 实现自动化：
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    Memory MCP 完整流程                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ① SessionStart Hook（会话开始）【轻量化，不导入 chromadb】       │
-│     └── 直接读写 active_episode.json 创建情景                   │
-│         • 生成 episode_id                                       │
-│         • 标题: "{项目名} 开发会话 {时间}"                       │
-│         • 状态: active                                          │
-│         • 过期检测: 超过 30 分钟的旧情景直接覆盖                 │
-│                                                                 │
-│  ② UserPromptSubmit Hook（用户发消息时）                         │
-│     └── 保存用户消息（去代码块，限制 2000 字符）                 │
-│     └── 实体检测 → 置信度 ≥ 0.85 自动保存为实体                  │
-│     └── 检索历史记忆 → 注入到 Claude 上下文                      │
-│                                                                 │
-│  ③ Stop Hook（Claude 回复后）                                    │
-│     └── 保存 Claude 回复（去代码块，限制 2000 字符）             │
-│     └── 不做实体检测（实体是用户的决策，不是 Claude 的建议）     │
-│                                                                 │
-│  ④ SessionEnd Hook（会话结束）                                   │
-│     └── 写入关闭信号文件（不直接关闭情景）                      │
-│     └── 监控进程检测到信号后执行关闭                            │
-│     └── 归档后可被 memory_recall 检索                           │
-│     └── 移除当前项目的 hasTrustDialogAccepted 信任状态          │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-### 3.2 Hook 脚本对应
+Hook 每次都是新进程，加载 chromadb 就要 2 秒以上，向量模型更是来不及就绪，所以只追加文件。
+需要向量模型的归档交给常驻的 MCP 服务。
 
 | Hook | 脚本 | 功能 |
 |------|------|------|
-| `SessionStart` | `session_start.py` | 创建情景 + 启动监控进程（轻量化，纯 JSON 操作） |
-| `UserPromptSubmit` | `auto_save.py` | 保存消息 + 实体检测 + 检索注入 |
-| `Stop` | `save_response.py` | 保存回复 |
-| `SessionEnd` | `session_end.py` | 写入关闭信号 + 移除项目信任状态 |
+| `SessionStart` | `session_start.py` | 空操作（情景在第一条消息时创建），保留是为了兼容现有配置 |
+| `UserPromptSubmit` | `auto_save.py` | 保存用户消息 |
+| `Stop` | `save_response.py` | 保存 Claude 回复 |
+| `SessionEnd` | `session_end.py` | 标记情景结束 + 移除项目信任状态 |
 
-### 3.3 Hook 轻量化原则
+**原则**：hook 不能引入 `MemoryManager` 或 `chromadb`，`tests/test_sessions.py` 会检查。
 
-**问题**：Hook 脚本是独立的 Python 进程，如果导入 MemoryManager 会连带导入 chromadb 等重型依赖（`import chromadb` + `VectorStore.__init__` 耗时 10-30 秒），导致 Claude Code 启动卡死。
+### 3.2 情景的开始和结束
 
-**原则**：Hook 脚本应尽量避免导入重型依赖，只做最轻量的操作：
+- 每个 Claude 会话有自己的情景，同一项目开多个窗口互不影响
+- 第一条消息到来时创建；会话结束，或闲置满 1 小时后可归档
+- 闲置后再说话会另开一段，各段的 `session_id` 相同，`memory_get_episode_detail` 会列出同场的其他段
+- 终端被强制关闭时没有 SessionEnd，靠闲置规则归档，不需要监控进程
 
-| Hook | 轻量化策略 | 耗时 |
-|------|-----------|------|
-| `SessionStart` | 直接读写 `active_episode.json`，不导入 MemoryManager/chromadb | ~50ms |
-| `UserPromptSubmit` | 导入 MemoryManager（需要检索功能），有 8 秒超时保护 | ~1-2s |
-| `Stop` | 导入 MemoryManager（需要保存消息） | ~1s |
-| `SessionEnd` | 只写信号文件，不导入 MemoryManager | ~50ms |
+### 3.3 归档
 
-**SessionStart 轻量化实现**（v1.3）：
-- 直接操作 `active_episode.json` 文件，完全绕过 MemoryManager
-- 过期情景检测：比较 `created_at` 时间戳，超过 30 分钟直接覆盖创建新情景
-- 编码器预热由 monitor 进程负责，不在 hook 中进行
+MCP 服务在编码器就绪后每分钟检查一次 `sessions/`：
 
-### 3.4 监控进程统一关闭情景
+1. 把 `ep_x.json` 改名为 `ep_x.claimed` 占用（原子操作，多个服务只有一个成功）
+2. 从 `message_cache.jsonl` 取出该情景的消息，生成摘要，写入向量库
+3. 成功则删除占用文件；失败则放回，下次重试；进程中途退出则 10 分钟后自动放回
 
-**问题**：编码器加载需要 10-30 秒。`SessionEnd` Hook 在编码器未就绪时无法关闭情景。
-
-**解决方案**：由监控进程统一负责关闭情景。监控进程是长生命周期进程，启动时预热编码器，有足够时间加载。
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                    监控进程统一关闭架构                          │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  ① SessionStart Hook                                            │
-│     └── 创建情景后，启动 session_monitor.py                     │
-│         • 传递父进程 PID (--ppid)                               │
-│         • 传递项目路径 (--project-path)                         │
-│         • 独立后台进程，不阻塞主流程                            │
-│                                                                 │
-│  ② session_monitor.py 后台运行                                  │
-│     └── 启动时预热向量编码器（后台加载）                        │
-│     └── 每 2 秒检查：                                           │
-│         • 是否有关闭信号文件                                    │
-│         • 父进程是否存活                                        │
-│     └── 编码器在后台加载完成（10-30秒）                         │
-│                                                                 │
-│  ③ 正常退出（用户 Ctrl+C 或 /exit）                             │
-│     └── SessionEnd Hook 写入关闭信号文件 .close_signal          │
-│     └── 监控进程检测到信号                                      │
-│     └── 等待编码器就绪 → 关闭情景                               │
-│                                                                 │
-│  ④ 强制退出（直接关闭终端窗口）                                 │
-│     └── SessionEnd Hook 未触发                                  │
-│     └── 监控进程检测到父进程退出                                │
-│     └── 等待 3 秒（给信号文件写入机会）                         │
-│     └── 等待编码器就绪 → 关闭情景                               │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
-```
-
-**关键实现**：
-
-| 组件 | 说明 |
-|------|------|
-| `session_monitor.py` | 后台监控脚本，负责预热编码器和关闭情景 |
-| `.close_signal` | 关闭信号文件，由 SessionEnd Hook 写入 |
-| `psutil` | 跨平台进程检查库（Windows/Linux/Mac） |
-| `active_episode.json` | 存储 `monitor_pid` 防止重复启动 |
-
-**为什么这样设计**：
-
-1. **监控进程是长生命周期** - 和会话一样长，有足够时间加载编码器
-2. **SessionEnd Hook 执行快** - 只写信号文件，无需等待编码器
-3. **统一关闭逻辑** - 无论正常退出还是强制关闭，都由监控进程处理
-4. **编码器复用** - 监控进程只加载一次编码器，多次关闭操作复用
-
-**进程独立性**：
-
-```python
-# Windows: 使用 CREATE_NO_WINDOW + DETACHED_PROCESS
-subprocess.Popen(args, creationflags=0x08000000 | 0x00000008, start_new_session=True)
-
-# Unix: 使用 start_new_session
-subprocess.Popen(args, start_new_session=True)
-```
+本会话的服务会随会话一起退出，所以通常在下次打开该项目时归档。
 
 ---
 
@@ -377,10 +283,11 @@ subprocess.Popen(args, start_new_session=True)
 }
 ```
 
-### 6.2 活跃情景文件 (active_episode.json)
+### 6.2 未归档情景 (sessions/ep_xxx.json)
 
 ```json
 {
+  "session_id": "Claude 会话 ID",
   "episode": {
     "id": "ep_a1b2c3d4",
     "title": "tcwyirs-ui 开发会话 01-26 14:30",
@@ -389,12 +296,12 @@ subprocess.Popen(args, start_new_session=True)
     "created_at": "2026-01-26T14:30:00",
     "entity_ids": []
   },
-  "messages": [],
-  "monitor_pid": 12345
+  "ended_at": "2026-01-26T15:10:00",
+  "end_reason": "prompt_input_exit"
 }
 ```
 
-**注**：`monitor_pid` 字段记录终端生命周期监控进程的 PID，用于防止重复启动监控进程。
+文件修改时间就是最后活动时间；`ended_at` 只在结束后才有。
 
 ### 6.3 实体 (Entity)
 
@@ -539,11 +446,10 @@ memory-mcp/                          # 项目根目录
 │   ├── server.py                   # MCP 服务入口
 │   ├── hooks/                      # Hook 脚本包（pip 安装后提供 CLI 入口点）
 │   │   ├── __init__.py
-│   │   ├── session_start.py        # SessionStart hook（创建情景 + 启动监控）
+│   │   ├── session_start.py        # SessionStart hook（空操作）
 │   │   ├── auto_save.py            # UserPromptSubmit hook
 │   │   ├── save_response.py        # Stop hook
 │   │   ├── session_end.py          # SessionEnd hook
-│   │   └── session_monitor.py      # 终端生命周期监控进程
 │   ├── memory/
 │   │   ├── __init__.py
 │   │   └── manager.py              # 记忆管理器核心
@@ -555,7 +461,6 @@ memory-mcp/                          # 项目根目录
 ├── auto_save.py                    # 向后兼容包装器
 ├── save_response.py                # 向后兼容包装器
 ├── session_end.py                  # 向后兼容包装器
-├── session_monitor.py              # 向后兼容包装器
 ├── pyproject.toml
 ├── requirements.txt
 ├── README.md
@@ -565,7 +470,7 @@ memory-mcp/                          # 项目根目录
 {project}/.claude/memory/            # 项目级
 ├── project_db/                     # 项目级向量数据库
 ├── message_cache.jsonl             # 消息缓存
-├── active_episode.json             # 当前活跃情景（含 monitor_pid）
+├── sessions/                       # 未归档的情景
 └── pending_entities.json           # 待确认实体
 ```
 
@@ -585,7 +490,7 @@ memory-mcp/                          # 项目根目录
 - [x] 高置信度实体自动确认
 - [x] 历史记忆检索与注入
 - [x] 持久化（情景 + 实体候选）
-- [x] 终端生命周期监控（防止强制关闭时情景丢失）
+- [x] 闲置归档（防止强制关闭时情景丢失）
 - [x] **编码器加载优化**（非向量操作不阻塞）
   - [x] `memory_get_episode_detail` 移除不必要的编码器检查
   - [x] `memory_search_by_type` 无 query 时直接数据库查询
@@ -630,21 +535,6 @@ A: 当前情景还在进行中（active），用户已经看到了当前对话�
 ### Q: 用户偏好和项目决策冲突怎么办？
 
 A: 不是冲突，是两个不同维度的信息。用户可能偏好 JWT，但某个项目因为特殊原因用了 Session。两者都是有用的上下文，Claude 会综合判断。
-
-### Q: 为什么需要终端生命周期监控？
-
-A: Claude Code 的 `SessionEnd` Hook 只在正常退出时触发（如使用 `/exit` 命令）。当用户直接关闭终端窗口时，Hook 不会被调用，导致情景无法正常归档。监控进程作为"保险机制"，确保即使在异常退出情况下，情景也能被正确关闭。
-
-### Q: 监控进程会影响系统性能吗？
-
-A: 影响极小。监控进程每 2 秒检查一次状态，CPU 占用几乎可以忽略。启动时会预热向量编码器（后台加载），内存占用约 100-200MB（主要是编码器模型）。当情景关闭或父进程退出后，监控进程会自动终止。
-
-### Q: 为什么监控进程要等待 3 秒？
-
-A: 这是给 `SessionEnd` Hook 写入关闭信号文件的时间。当父进程退出时：
-1. 如果是正常退出，`SessionEnd` Hook 会先写入 `.close_signal` 文件
-2. 监控进程等待 3 秒，检查是否有信号文件
-3. 有信号 → 按信号处理；无信号 → 直接关闭（强制退出场景）
 
 ### Q: 为什么编码器未加载时，按类型查询也会卡住？
 
@@ -708,17 +598,3 @@ A: 这是一个 workaround。Claude Code 在已信任的项目目录下执行 Ho
 
 **建议**：可以在 Hook 中定期调用 `memory_cleanup_messages` 自动清理旧消息。
 
-### Q: 为什么 SessionStart Hook 不使用 MemoryManager？
-
-A: `MemoryManager` 的导入链会触发 `import chromadb` 和 `VectorStore.__init__`（创建 ChromaDB PersistentClient），这个过程在 Windows 上需要 10-30 秒。而 Claude Code 的 Hook 有超时限制，超时会导致启动报错甚至卡死。
-
-SessionStart Hook 实际只需要：
-1. 读 `active_episode.json` 检查是否有活跃情景
-2. 写 `active_episode.json` 创建新情景
-3. 启动监控进程
-
-这些操作都不需要向量编码或 ChromaDB，所以直接操作 JSON 文件即可。编码器预热由 monitor 进程在后台完成。
-
-### Q: 过期情景在 SessionStart 中直接覆盖，不会丢失数据吗？
-
-A: 正常情况下，过期情景应该已经被前一个 monitor 进程关闭并归档到向量库。如果 monitor 进程也异常退出导致情景未关闭，这是极端边缘情况——丢失一条情景摘要比每次启动卡死 18 秒更可接受。消息内容仍保留在 `message_cache.jsonl` 中，不会丢失。

@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- 会话刚开始几秒就被误判为已关闭，后续消息丢失归属
+- `UserPromptSubmit` hook 加载 chromadb 时可能超时
+- 同一项目开多个窗口时，会话互相混入或覆盖
+- 会话超过 30 分钟会被当作过期清掉，且不归档
+- 会话中途切换目录后，消息被记到错误的位置
+- 记录较多时 `memory_list_episodes` 看不到最近的情景
+
+### Changed
+
+- hook 只追加文件；归档改由 MCP 服务在后台完成
+- 同一场对话的多个情景通过 `session_id` 关联
+- 消息保留行内代码，长度上限由 2000 提到 8000
+
+### Removed
+
+- `memory-mcp-monitor` 及监控进程
+- hook 中的关键词实体检测和自动检索（后者因编码器来不及就绪，实际从未生效）
+
 ## [0.2.0] - 2026-02-12
 
 ### Added

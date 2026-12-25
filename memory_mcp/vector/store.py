@@ -200,6 +200,12 @@ class VectorStore:
         self.collection.add(ids=[doc_id], embeddings=[vector], documents=[content], metadatas=[metadata or {}])
         return doc_id
 
+    def upsert(self, doc_id: str, content: str, metadata: Dict[str, Any]):
+        """写入或覆盖，重复归档同一情景时不会报错"""
+        self.collection.upsert(
+            ids=[doc_id], embeddings=[encode_text(content)], documents=[content], metadatas=[metadata]
+        )
+
     def update(self, doc_id: str, content: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None):
         update_kwargs = {"ids": [doc_id]}
         if content:
@@ -264,7 +270,7 @@ class VectorStore:
             return None
         return {"id": results["ids"][0], "content": results["documents"][0], "metadata": results["metadatas"][0]}
 
-    def get_by_type(self, entity_type: str, limit: int = 10, status: str = "active") -> List[Dict]:
+    def get_by_type(self, entity_type: str, limit: Optional[int] = 10, status: str = "active") -> List[Dict]:
         results = self.collection.get(
             where={"$and": [{"type": entity_type}, {"status": status}]},
             limit=limit, include=["documents", "metadatas"]

@@ -10,6 +10,7 @@ from pathlib import Path
 from datetime import datetime
 from typing import List, Dict, Optional, Any, Tuple
 from uuid import uuid4
+from ..sessions import SessionStore, locked
 from ..vector import VectorStore, is_encoder_ready
 
 
@@ -85,9 +86,6 @@ class MemoryManager:
     # 自动确认的置信度阈值
     AUTO_CONFIRM_THRESHOLD = 0.85
 
-    # 情景过期时间（分钟），超过此时间未活动的情景会被自动关闭
-    STALE_EPISODE_MINUTES = 30
-
     def __init__(
         self,
         project_path: Optional[str] = None,
@@ -98,8 +96,10 @@ class MemoryManager:
         self.user_path.mkdir(parents=True, exist_ok=True)
 
         # 项目级路径
-        self.project_path = Path(project_path or os.getcwd()) / ".claude" / "memory"
-        self.project_path.mkdir(parents=True, exist_ok=True)
+        self.sessions = SessionStore(str(project_path or os.getcwd()))
+        self.project_path = self.sessions.memory_dir
+        # 恢复旧对话时这个值可能对不上，_current_record 会退回到最近活动的情景
+        self.session_id = os.environ.get("CLAUDE_CODE_SESSION_ID")
 
         # 初始化向量存储
         self.user_store = VectorStore(
@@ -112,24 +112,16 @@ class MemoryManager:
         )
 
         # 消息缓存文件
-        self.cache_file = self.project_path / "message_cache.jsonl"
+        self.cache_file = self.sessions.cache_file
 
         # 待确认实体文件
         self.pending_file = self.project_path / "pending_entities.json"
-
-        # 当前活跃情景
-        self.current_episode: Optional[Dict] = None
-        self.current_messages: List[Dict] = []
 
         # 待确认的实体候选
         self.pending_entities: List[Dict] = []
 
         # 加载状态
-        self._load_active_episode()
         self._load_pending_entities()
-
-        # 检测并关闭过期情景
-        self._close_stale_episode()
 
     def _get_default_user_path(self) -> str:
         """获取默认用户目录"""
@@ -138,17 +130,23 @@ class MemoryManager:
         else:  # Mac/Linux
             return os.path.expanduser('~/.claude-memory')
 
-    def _load_active_episode(self):
-        """加载未完成的情景"""
-        state_file = self.project_path / "active_episode.json"
-        if state_file.exists():
-            try:
-                with open(state_file, 'r', encoding='utf-8') as f:
-                    data = json.load(f)
-                    self.current_episode = data.get("episode")
-                    self.current_messages = data.get("messages", [])
-            except (json.JSONDecodeError, IOError):
-                pass
+    def _current_record(self) -> Optional[Dict]:
+        """每次从磁盘读，因为消息由 hook 进程写入"""
+        if self.session_id:
+            record = self.sessions.current(self.session_id)
+            if record:
+                return record
+        return self.sessions.current()
+
+    @property
+    def current_episode(self) -> Optional[Dict]:
+        record = self._current_record()
+        return record["episode"] if record else None
+
+    @property
+    def current_messages(self) -> List[Dict]:
+        episode = self.current_episode
+        return self.sessions.messages(episode["id"]) if episode else []
 
     def _load_pending_entities(self):
         """加载待确认的实体"""
@@ -159,116 +157,22 @@ class MemoryManager:
             except (json.JSONDecodeError, IOError):
                 self.pending_entities = []
 
-    def _close_stale_episode(self):
-        """检测并关闭过期情景（上次活动超过 STALE_EPISODE_MINUTES 分钟）"""
-        if not self.current_episode:
-            return
-
-        # 获取最后活动时间
-        last_activity = None
-
-        # 优先使用最后一条消息的时间
-        if self.current_messages:
-            last_msg = self.current_messages[-1]
-            last_activity = datetime.fromisoformat(last_msg["timestamp"])
-        else:
-            # 否则使用情景创建时间
-            last_activity = datetime.fromisoformat(self.current_episode["created_at"])
-
-        # 计算过期时间
-        now = datetime.now()
-        stale_minutes = (now - last_activity).total_seconds() / 60
-
-        if stale_minutes >= self.STALE_EPISODE_MINUTES:
-            # 情景过期，自动关闭
-            episode_title = self.current_episode.get("title", "未命名情景")
-            auto_summary = f"[自动关闭] {episode_title} (闲置 {int(stale_minutes)} 分钟后自动归档)"
-
-            # 日志记录
-            import sys
-            print(
-                f"[memory-mcp] Auto-closing stale episode: {episode_title} "
-                f"(idle for {int(stale_minutes)} minutes)",
-                file=sys.stderr
-            )
-
-            self.close_episode(summary=auto_summary)
-
     def _save_pending_entities(self):
         """保存待确认的实体"""
         with open(self.pending_file, 'w', encoding='utf-8') as f:
             json.dump(self.pending_entities, f, ensure_ascii=False, indent=2)
 
-    def _save_active_episode(self):
-        """保存当前情景状态"""
-        state_file = self.project_path / "active_episode.json"
-        with open(state_file, 'w', encoding='utf-8') as f:
-            json.dump({
-                "episode": self.current_episode,
-                "messages": self.current_messages
-            }, f, ensure_ascii=False, indent=2)
-
-    # ==================== 消息处理 ====================
-
-    def _clean_content(self, content: str, max_length: int = 2000) -> str:
-        """清理消息内容：去除代码块，截断长度"""
-        # 去除代码块（保留代码块的说明）
-        cleaned = re.sub(
-            r'```[\w]*\n[\s\S]*?```',
-            '[代码块已省略]',
-            content
-        )
-
-        # 去除行内代码
-        cleaned = re.sub(r'`[^`]+`', '[代码]', cleaned)
-
-        # 截断长度
-        if len(cleaned) > max_length:
-            cleaned = cleaned[:max_length] + "...[已截断]"
-
-        return cleaned.strip()
-
-    def _extract_text_summary(self, content: str) -> str:
-        """提取消息的文本摘要（用于向量存储）"""
-        # 去除代码块
-        text = re.sub(r'```[\w]*\n[\s\S]*?```', '', content)
-        # 去除行内代码
-        text = re.sub(r'`[^`]+`', '', text)
-        # 去除多余空行
-        text = re.sub(r'\n{3,}', '\n\n', text)
-        # 截断
-        if len(text) > 500:
-            text = text[:500] + "..."
-        return text.strip()
-
     # ==================== 消息缓存 ====================
 
     def cache_message(self, role: str, content: str) -> Dict:
         """缓存消息（实时存储，防丢失）"""
-        # 清理内容，避免存储过大
-        cleaned_content = self._clean_content(content)
-
-        message = {
-            "id": f"msg_{uuid4().hex[:8]}",
-            "role": role,
-            "content": cleaned_content,
-            "timestamp": datetime.now().isoformat(),
-            "episode_id": self.current_episode["id"] if self.current_episode else None
-        }
-
-        # 追加到缓存文件
-        with open(self.cache_file, 'a', encoding='utf-8') as f:
-            f.write(json.dumps(message, ensure_ascii=False) + '\n')
-
-        # 添加到当前情景
-        self.current_messages.append(message)
+        record = self._current_record()
+        session_id = record["session_id"] if record else (self.session_id or "manual")
+        message = self.sessions.append(session_id, role, content)
 
         # 只对用户消息检测实体（用户的决策/偏好，不是 Claude 的建议）
         if role == "user":
             self._detect_and_process_entities(content)
-
-        # 保存状态
-        self._save_active_episode()
 
         return message
 
@@ -352,82 +256,68 @@ class MemoryManager:
     # ==================== 情景管理 ====================
 
     def start_episode(self, title: str, tags: List[str] = None) -> Dict:
-        """开始新情景"""
-        # 如果有未关闭的情景，先关闭
-        if self.current_episode:
-            self.close_episode()
-
-        self.current_episode = {
-            "id": f"ep_{uuid4().hex[:8]}",
-            "title": title,
-            "tags": tags or [],
-            "status": "active",
-            "created_at": datetime.now().isoformat(),
-            "entity_ids": []
-        }
-        self.current_messages = []
-
-        self._save_active_episode()
-
-        return self.current_episode
+        """开始新情景，当前情景标记为结束，稍后归档"""
+        record = self._current_record()
+        session_id = record["session_id"] if record else (self.session_id or "manual")
+        return self.sessions.start(session_id, title, tags or [])["episode"]
 
     def close_episode(self, summary: Optional[str] = None) -> Optional[Dict]:
-        """关闭当前情景"""
-        if not self.current_episode:
-            return None
+        """关闭当前情景并立即归档"""
+        record = self._current_record()
+        return self._archive(record, summary) if record else None
 
-        # 生成摘要
-        if not summary:
-            summary = self._generate_summary()
+    def archive_finished(self) -> int:
+        """把已结束或闲置的情景归档进向量库，返回归档数量"""
+        return sum(1 for record in self.sessions.finished() if self._archive(record))
 
-        # 准备元数据
-        metadata = {
-            "title": self.current_episode["title"],
-            "tags": ",".join(self.current_episode["tags"]),
-            "status": "completed",
-            "entity_ids": ",".join(self.current_episode["entity_ids"]),
-            "type": "Episode",
-            "message_count": len(self.current_messages),
-            "created_at": self.current_episode["created_at"],
-            "closed_at": datetime.now().isoformat()
-        }
+    def _archive(self, record: Dict, summary: Optional[str] = None) -> Optional[Dict]:
+        episode = record["episode"]
+        claimed = self.sessions.claim(episode["id"])
+        if not claimed:
+            return None  # 别的服务正在归档
 
-        # 存入向量数据库
-        self.project_store.add(
-            doc_id=self.current_episode["id"],
-            content=summary,
-            metadata=metadata
-        )
+        try:
+            messages = self.sessions.messages(episode["id"])
+            if messages or summary:
+                summary = summary or self._generate_summary(episode, messages)
+                self.project_store.upsert(
+                    doc_id=episode["id"],
+                    content=summary,
+                    metadata={
+                        "title": episode["title"],
+                        "tags": ",".join(episode["tags"]),
+                        "status": "completed",
+                        "entity_ids": ",".join(episode["entity_ids"]),
+                        "type": "Episode",
+                        "message_count": len(messages),
+                        "created_at": episode["created_at"],
+                        "closed_at": datetime.now().isoformat(),
+                        # 一场对话隔得久会分成几段，靠它找到同场的其他段
+                        "session_id": record["session_id"],
+                    },
+                )
+        except Exception:
+            self.sessions.release(claimed)
+            raise
 
-        closed_episode = self.current_episode.copy()
-        closed_episode["summary"] = summary
+        claimed.unlink()
+        return {**episode, "status": "completed", "summary": summary}
 
-        # 清空当前状态
-        self.current_episode = None
-        self.current_messages = []
-        self._save_active_episode()
-
-        return closed_episode
-
-    def _generate_summary(self) -> str:
-        """生成情景摘要"""
-        if not self.current_messages:
-            return self.current_episode.get("title", "空情景")
-
-        # 简单摘要：取最近几条消息
-        recent = self.current_messages[-5:]
-        summary_parts = [f"{self.current_episode['title']}:"]
-
-        for msg in recent:
-            role = "用户" if msg["role"] == "user" else "助手"
-            content = msg["content"][:100]
-            summary_parts.append(f"- {role}: {content}")
-
-        return "\n".join(summary_parts)
+    @staticmethod
+    def _generate_summary(episode: Dict, messages: List[Dict]) -> str:
+        """列出用户说过的话作为话题"""
+        topics = [
+            m["content"].strip().split("\n")[0][:80]
+            for m in messages
+            if m["role"] == "user" and m["content"].strip()
+        ]
+        lines = [episode["title"], *(f"- {t}" for t in topics[:20])]
+        if len(topics) > 20:
+            lines.append(f"- ... 等 {len(topics) - 20} 条更多")
+        return "\n".join(lines)
 
     def get_current_episode(self) -> Optional[Dict]:
-        """获取当前情景（每次从磁盘重新加载，以便感知外部 hook 的修改）"""
-        self._load_active_episode()
+        """获取当前情景"""
         return self.current_episode
 
     # ==================== 实体管理 ====================
@@ -441,13 +331,14 @@ class MemoryManager:
     ) -> Dict:
         """添加实体"""
         entity_id = f"ent_{uuid4().hex[:8]}"
+        episode = self.current_episode
 
         metadata = {
             "type": entity_type,
             "status": "active",
             "reason": reason or "",
             "related_ids": ",".join(related_ids or []),
-            "episode_id": self.current_episode["id"] if self.current_episode else "",
+            "episode_id": episode["id"] if episode else "",
             "created_at": datetime.now().isoformat()
         }
 
@@ -458,9 +349,8 @@ class MemoryManager:
             self.project_store.add(entity_id, content, metadata)
 
         # 关联到当前情景
-        if self.current_episode:
-            self.current_episode["entity_ids"].append(entity_id)
-            self._save_active_episode()
+        if episode:
+            self.sessions.link_entity(episode["id"], entity_id)
 
         return {
             "id": entity_id,
@@ -615,15 +505,21 @@ class MemoryManager:
             return None
 
         # 获取关联的消息
-        messages = []
-        if self.cache_file.exists():
-            with open(self.cache_file, 'r', encoding='utf-8') as f:
-                for line in f:
-                    msg = json.loads(line)
-                    if msg.get("episode_id") == episode_id:
-                        messages.append(msg)
+        messages = self.sessions.messages(episode_id)
 
         # 获取关联的实体
+        same_session = []
+        session_id = episode["metadata"].get("session_id")
+        if session_id:
+            same_session = sorted(
+                (
+                    {"id": e["id"], "title": e["metadata"]["title"], "created_at": e["metadata"]["created_at"]}
+                    for e in self.project_store.get_by_type("Episode", limit=None, status="completed")
+                    if e["metadata"].get("session_id") == session_id and e["id"] != episode_id
+                ),
+                key=lambda e: e["created_at"],
+            )
+
         entity_ids = episode["metadata"].get("entity_ids", "").split(",")
         entities = []
         for eid in entity_ids:
@@ -635,11 +531,16 @@ class MemoryManager:
         return {
             **episode,
             "messages": messages,
-            "entities": entities
+            "entities": entities,
+            "same_session_episodes": same_session
         }
 
     # ==================== 日志管理 ====================
 
+    def lock(self):
+        return self.sessions.lock()
+
+    @locked
     def clear_message_cache(self) -> Dict:
         """清空消息缓存日志"""
         lines_before = 0
@@ -656,6 +557,7 @@ class MemoryManager:
             "file": str(self.cache_file)
         }
 
+    @locked
     def cleanup_old_messages(self, days: int = 7) -> Dict:
         """
         清理超过指定天数的消息缓存
@@ -709,7 +611,7 @@ class MemoryManager:
         # 直接从向量存储获取所有 Episode 类型的记录
         all_episodes = self.project_store.get_by_type(
             "Episode",
-            limit=limit * 2,  # 多取一些以便排序后截取
+            limit=None,  # 存储不按时间排，必须全取出来再排序
             status="completed"
         )
 
@@ -733,6 +635,7 @@ class MemoryManager:
 
     def get_stats(self) -> Dict:
         """获取记忆统计"""
+        episode = self.current_episode
         # 统计各类型实体数量
         pending_by_type = {}
         for p in self.pending_entities:
@@ -748,7 +651,7 @@ class MemoryManager:
                 "path": str(self.user_path),
                 "count": self.user_store.count()
             },
-            "current_episode": self.current_episode["title"] if self.current_episode else None,
+            "current_episode": episode["title"] if episode else None,
             "current_messages": len(self.current_messages),
             "pending_entities": {
                 "total": len(self.pending_entities),

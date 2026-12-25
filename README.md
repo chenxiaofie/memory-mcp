@@ -84,13 +84,9 @@ That's it! Start a new Claude Code session and your conversations will be automa
 ## How It Works
 
 ```
-Session Start ──► Create Episode ──► Monitor Process (background)
-                                          │
-User Message  ──► Save Message ──► Recall Related Memories ──► Inject Context
-                                          │
-Claude Reply  ──► Save Response           │
-                                          │
-Session End   ──► Close Signal ──► Archive Episode + Generate Summary
+User Message  ──► Save (hook, file append only)
+Claude Reply  ──► Save (hook, file append only)
+Session End / 1h idle ──► MCP server archives the episode ──► searchable via memory_recall
 ```
 
 - **Episodes**: Each conversation session is an "episode" with auto-generated summaries
