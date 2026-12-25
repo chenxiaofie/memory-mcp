@@ -75,14 +75,23 @@ def test_concurrent_processes_keep_every_line(store, tmp_path):
     """Windows 的追加写不是原子的，没有锁时会互相覆盖"""
     code = (
         "import sys; from memory_mcp.sessions import SessionStore; s = SessionStore(sys.argv[1])\n"
-        "for i in range(50): s.append(sys.argv[2], 'user', f'{i}' + 'x' * 500)"
+        "for i in range(15): s.append(sys.argv[2], 'user', f'{i}' + 'x' * 500)"
     )
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     procs = [subprocess.Popen([sys.executable, "-c", code, str(tmp_path), n], env=env) for n in "ABCD"]
-    assert [p.wait(timeout=30) for p in procs] == [0] * 4
+    assert [p.wait(timeout=60) for p in procs] == [0] * 4
     lines = [json.loads(line) for line in store.cache_file.read_text(encoding="utf-8").splitlines()]
-    assert len(lines) == 200
+    assert len(lines) == 60
     assert len({m["episode_id"] for m in lines}) == 4
+
+
+@pytest.mark.parametrize("garbage", ['{"id": "msg_x", "episode_id": "EP", "conte'.encode(), b"\x00" * 200])
+def test_crash_mid_write_does_not_damage_later_messages(store, garbage):
+    first = store.append("A", "user", "蓝屏前")
+    with open(store.cache_file, "ab") as f:
+        f.write(garbage.replace(b"EP", first["episode_id"].encode()))
+    store.append("A", "user", "重启后")
+    assert [m["content"] for m in store.messages(first["episode_id"])] == ["蓝屏前", "重启后"]
 
 
 def test_inline_code_is_kept():

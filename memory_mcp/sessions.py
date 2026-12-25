@@ -15,6 +15,7 @@ hook 每次都是新进程，必须快，所以只在这里追加文件；
 import functools
 import json
 import os
+import random
 import re
 import threading
 import time
@@ -28,7 +29,7 @@ IDLE_SECONDS = 60 * 60
 # 归档进程中途退出时，超过这个时间的占用视为失效
 CLAIM_TIMEOUT_SECONDS = 10 * 60
 MAX_CONTENT_LENGTH = 8000
-LOCK_TIMEOUT_SECONDS = 5
+LOCK_TIMEOUT_SECONDS = 15  # 要小于 Claude Code 的 hook 超时（30 秒）
 
 if os.name == "nt":
     import msvcrt
@@ -109,7 +110,7 @@ class SessionStore:
                     except OSError:
                         if time.monotonic() > deadline:
                             raise TimeoutError("记忆文件被其他进程占用")
-                        time.sleep(0.01)
+                        time.sleep(random.uniform(0.001, 0.02))
                 self._lock_depth = 1
                 try:
                     yield
@@ -126,7 +127,10 @@ class SessionStore:
         """先写临时文件再替换，读的一方不会看到半个文件"""
         path = self._path(record["episode"]["id"])
         tmp = path.with_suffix(f".tmp-{uuid4().hex[:8]}")
-        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False, indent=2))
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, path)
 
     @locked
@@ -176,24 +180,27 @@ class SessionStore:
         self._write(record)
         return record
 
-    @locked
     def append(self, session_id: str, role: str, content: str) -> Dict:
-        """追加一条消息，需要时自动开情景"""
-        record = self.current(session_id) or self.start(session_id)
-        message = {
-            "id": f"msg_{uuid4().hex[:8]}",
-            "role": role,
-            "content": clean_content(content),
-            "timestamp": datetime.now().isoformat(),
-            "session_id": session_id,
-            "episode_id": record["episode"]["id"],
-        }
-        with open(self.cache_file, "a", encoding="utf-8", newline="\n") as f:
-            f.write(json.dumps(message, ensure_ascii=False) + "\n")
-        try:
-            os.utime(self._path(record["episode"]["id"]))
-        except FileNotFoundError:
-            pass
+        """追加一条消息，需要时自动开情景。返回时已落盘，蓝屏或断电也不会丢"""
+        with open(self.cache_file, "a+b") as f:
+            with self.lock():
+                record = self.current(session_id) or self.start(session_id)
+                message = {
+                    "id": f"msg_{uuid4().hex[:8]}",
+                    "role": role,
+                    "content": clean_content(content),
+                    "timestamp": datetime.now().isoformat(),
+                    "session_id": session_id,
+                    "episode_id": record["episode"]["id"],
+                }
+                if f.seek(0, os.SEEK_END) > 0:
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        f.write(b"\n")  # 上次写到一半就断了，另起一行，别连累这一条
+                f.write(json.dumps(message, ensure_ascii=False).encode("utf-8") + b"\n")
+                f.flush()
+                os.utime(self._path(record["episode"]["id"]))
+            os.fsync(f.fileno())  # 放在锁外，落盘慢时不耽误其他窗口
         return message
 
     @locked
