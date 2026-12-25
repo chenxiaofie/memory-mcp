@@ -21,7 +21,11 @@ def main():
 
     try:
         from sentence_transformers import SentenceTransformer
-        model = SentenceTransformer(model_name)
+        try:
+            # 本地有就不联网：默认每次都会去查更新，网络不好时要卡一两分钟
+            model = SentenceTransformer(model_name, local_files_only=True)
+        except Exception:
+            model = SentenceTransformer(model_name)
     except Exception as e:
         sys.stdout.write(json.dumps({"error": f"model load failed: {e}"}) + "\n")
         sys.stdout.flush()
