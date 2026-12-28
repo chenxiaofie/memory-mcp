@@ -19,6 +19,7 @@ from mcp.types import (
 
 from .hooks._common import log_error
 from .memory import MemoryManager
+from . import recall_service
 from .sessions import resolve_project_path
 
 
@@ -140,6 +141,20 @@ def start_archiver():
 
     threading.Thread(target=run_archiver, daemon=True, name="archiver").start()
     threading.Thread(target=run_summarizer, daemon=True, name="summarizer").start()
+
+
+def start_recall_service():
+    """编码器就绪后开始回答 hook 的提问"""
+    import time
+    from .vector import is_encoder_ready
+
+    def run():
+        while not is_encoder_ready():
+            time.sleep(1)
+        manager = get_manager()
+        recall_service.serve(manager.project_path, manager.recall_related)
+
+    threading.Thread(target=run, daemon=True, name="recall-start").start()
 
 
 # ==================== 工具定义 ====================
@@ -681,6 +696,7 @@ async def main():
         # 后台预热：不阻塞服务启动，模型在后台线程加载
         warmup_background()
         start_archiver()
+        start_recall_service()
 
         async with stdio_server() as (read_stream, write_stream):
             await server.run(

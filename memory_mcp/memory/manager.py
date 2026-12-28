@@ -12,7 +12,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import uuid4
 from ..sessions import SessionStore, locked
 from ..vector import VectorStore, is_encoder_ready
-from . import summarizer
+from . import relevance, summarizer
 
 
 class MemoryManager:
@@ -575,6 +575,33 @@ class MemoryManager:
             result["_note"] = "向量编码器正在初始化中，当前使用关键词匹配（结果可能不够精确）"
 
         return result
+
+    def recall_related(self, query: str, exclude: List[str]) -> List[Dict]:
+        """
+        主动带出相关记忆，没有够相关的就返回空列表。
+        只用单条结论和 Claude 写过总结的情景；只有话题列表的旧情景没有信息量
+        """
+        entities = {"$and": [{"type": {"$ne": "Episode"}}, {"status": "active"}]}
+        episodes = {"$and": [{"type": "Episode"}, {"summary_status": "done"}]}
+        candidates, documents = [], []
+        for store, where in (
+            (self.project_store, entities),
+            (self.project_store, episodes),
+            (self.user_store, entities),
+        ):
+            stored = store.collection.get(where=where, include=["documents"])["documents"]
+            if not stored:
+                continue
+            documents += stored
+            # 多取一些，排除已递过的之后仍有得选
+            top_k = min(len(stored), relevance.MAX_ITEMS + len(exclude))
+            candidates += store.search(query, top_k=top_k, where=where, include_distances=True)
+
+        excluded = set(exclude)
+        return [
+            {"id": c["id"], "content": c["content"], "date": c["metadata"].get("created_at", "")[:10]}
+            for c in relevance.pick(query, [c for c in candidates if c["id"] not in excluded], documents)
+        ]
 
     def search_by_type(
         self,

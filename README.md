@@ -93,6 +93,8 @@ Session End / 1h idle ──► MCP server archives the episode ──► search
 - **Entities**: Key knowledge extracted from conversations (decisions, preferences, concepts)
 
 After an episode is archived, the server calls your local `claude` command to write a summary and splits decisions and preferences into separate entities; new conclusions deprecate the ones they overturn. This sends the conversation to Claude and uses your existing account's quota. Set `MEMORY_MCP_SUMMARY_MODEL` to change the model (default `sonnet`), or to `off` to keep only a list of topics.
+
+On each prompt, the hook asks the running server for related memories and attaches them for Claude (local only; skipped if the server is not ready or takes over 1.5 seconds). Weak matches are left out, and nothing is offered twice in the same episode.
 - **Dual-layer storage**: User-level (shared across projects) + Project-level (isolated per project)
 - **Semantic search**: Vector-based retrieval finds relevant past context
 

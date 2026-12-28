@@ -199,6 +199,9 @@ class SessionStore:
         with open(self.cache_file, "a+b") as f:
             with self.lock():
                 record = self.current(session_id) or self.start(session_id)
+                previous = self._last_message(f, record["episode"]["id"])
+                if previous and (previous["role"], previous["content"]) == (role, clean_content(content)):
+                    return previous  # 打断后原样重发，不重复记
                 message = {
                     "id": f"msg_{uuid4().hex[:8]}",
                     "role": role,
@@ -216,6 +219,40 @@ class SessionStore:
                 os.utime(self._path(record["episode"]["id"]))
             os.fsync(f.fileno())  # 放在锁外，落盘慢时不耽误其他窗口
         return message
+
+    @staticmethod
+    def _last_message(f, episode_id: str) -> Optional[Dict]:
+        """该情景的上一条消息，只看文件末尾一小段"""
+        size = f.seek(0, os.SEEK_END)
+        f.seek(max(0, size - 128 * 1024))
+        for line in reversed(f.read().split(b"\n")):
+            if episode_id.encode() not in line:
+                continue
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if message.get("episode_id") == episode_id:
+                return message
+        return None
+
+    def recalled(self, episode_id: str) -> List[str]:
+        """这一段对话里已经递给过 Claude 的记忆"""
+        return self._read(episode_id).get("recalled", [])
+
+    @locked
+    def mark_recalled(self, episode_id: str, memory_ids: List[str]):
+        record = self._read(episode_id)
+        if record:
+            record["recalled"] = record.get("recalled", []) + memory_ids
+            self._write(record)
+
+    def _read(self, episode_id: str) -> Dict:
+        with self.lock():
+            try:
+                return json.loads(self._path(episode_id).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return {}
 
     @locked
     def end(self, session_id: str, reason: str = "session_end"):

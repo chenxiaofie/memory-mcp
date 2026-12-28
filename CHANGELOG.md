@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 情景归档后由 Claude 写总结，并把决定和喜好拆成单条结论；新结论会让被推翻的旧结论失效。
   调用本机 `claude` 命令，占用现有账号额度；`MEMORY_MCP_SUMMARY_MODEL` 可换模型，设为 `off` 关闭
 
+- 自动想起：用户说话时，hook 向常驻服务查询相关记忆并附给 Claude；不够相关的不给，同一段对话不重复给
+
 ### Fixed
 
+- 打断后原样重发的消息被记两遍
 - 会话刚开始几秒就被误判为已关闭，后续消息丢失归属
 - `UserPromptSubmit` hook 加载 chromadb 时可能超时
 - 同一项目开多个窗口时，会话互相混入或覆盖
@@ -30,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - `memory-mcp-monitor` 及监控进程
-- hook 中的关键词实体检测和自动检索（后者因编码器来不及就绪，实际从未生效）
+- hook 中的关键词实体检测和自动检索（后者因编码器来不及就绪，实际从未生效，已由新的自动想起取代）
 
 ## [0.2.0] - 2026-02-12
 
