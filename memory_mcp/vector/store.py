@@ -146,12 +146,8 @@ def shutdown_encoder():
     global _worker_proc, _encoder_ready, _encoder_loading
 
     if _worker_proc and _worker_proc.poll() is None:
-        try:
-            _worker_proc.stdin.write(b'{"cmd":"quit"}\n')
-            _worker_proc.stdin.flush()
-            _worker_proc.wait(timeout=5)
-        except Exception:
-            _worker_proc.kill()
+        # 它只做计算，没有要保存的东西；等它自己退出要 2 到 5 秒，会拖住 Claude Code 关闭
+        _worker_proc.kill()
 
     _worker_proc = None
     _encoder_ready = False

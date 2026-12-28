@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - 打断后原样重发的消息被记两遍
+- 关闭 Claude Code 时，服务要 2 到 5 秒才退出
 - 会话刚开始几秒就被误判为已关闭，后续消息丢失归属
 - `UserPromptSubmit` hook 加载 chromadb 时可能超时
 - 同一项目开多个窗口时，会话互相混入或覆盖
