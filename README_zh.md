@@ -142,7 +142,7 @@ memory_close_episode("完成登录功能开发")
 
 | Hook | 作用 | 耗时 |
 |------|-----|------|
-| SessionStart | 不做事，保留是为了兼容旧配置（情景在第一条消息时创建） | ~0.3s |
+| SessionStart | 新对话开场带入最近 3 段总结和没做完的事 | ~0.3s |
 | UserPromptSubmit | 保存用户消息 + 带出相关记忆 | ~0.4s，最多等 1.5s |
 | Stop | 保存 Claude 回复 | ~0.3s |
 | SessionEnd | 标记情景结束；并移除本项目的信任标记，下次打开时 Claude Code 会重新询问是否信任 | ~0.3s |

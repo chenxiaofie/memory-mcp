@@ -120,6 +120,7 @@ def start_archiver():
             try:
                 if is_encoder_ready():
                     count = get_manager().archive_finished()
+                    get_manager().save_recent()  # 每次都更新：可能是别的窗口归档的
                     if count:
                         print(f"[memory-mcp] Archived {count} episode(s)", file=sys.stderr)
             except Exception as e:
@@ -134,6 +135,7 @@ def start_archiver():
                 if is_encoder_ready():
                     count = get_manager().summarize_pending()
                     if count:
+                        get_manager().save_recent()
                         print(f"[memory-mcp] Summarized {count} episode(s)", file=sys.stderr)
             except Exception as e:
                 print(f"[memory-mcp] Summary error: {e}", file=sys.stderr)

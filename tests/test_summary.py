@@ -1,5 +1,6 @@
 import pytest
 
+from memory_mcp import recent
 from memory_mcp.memory import MemoryManager, summarizer
 from memory_mcp.vector import store as vector_store
 
@@ -97,3 +98,13 @@ def test_long_transcript_keeps_user_words():
     prompt = summarizer.build_prompt(messages, [], None)
     assert len(prompt) < summarizer.MAX_TRANSCRIPT_CHARS
     assert prompt.count("用户原话" * 100) == 60
+
+
+def test_recent_file_follows_summary(manager, monkeypatch):
+    monkeypatch.setattr(summarizer, "summarize", lambda *a: reply(open_items=["等试驾反馈"]))
+    talk(manager)
+    manager.save_recent()
+    assert "M1 怎么设" in recent.opening(manager.sessions)
+    manager.summarize_pending()
+    manager.save_recent()
+    assert "等试驾反馈" in recent.opening(manager.sessions)

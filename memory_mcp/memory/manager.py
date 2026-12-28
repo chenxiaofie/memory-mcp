@@ -12,6 +12,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import uuid4
 from ..sessions import SessionStore, locked
 from ..vector import VectorStore, is_encoder_ready
+from .. import recent
 from . import relevance, summarizer
 
 
@@ -275,6 +276,10 @@ class MemoryManager:
     def archive_finished(self) -> int:
         """把已结束或闲置的情景归档进向量库，返回归档数量"""
         return sum(1 for record in self.sessions.finished() if self._archive(record))
+
+    def save_recent(self):
+        """更新新对话开场要带的内容"""
+        recent.save(self.sessions.memory_dir, self.list_all_episodes(limit=None))
 
     def _archive(self, record: Dict, summary: Optional[str] = None) -> Optional[Dict]:
         episode = record["episode"]

@@ -160,6 +160,10 @@ class SessionStore:
                 continue  # 刚被别的进程归档，或文件损坏
         return sorted(found, key=lambda r: r["last_activity"], reverse=True)
 
+    def unarchived(self) -> List[Dict]:
+        """还没归档的情景，最近活动的在前"""
+        return self._records()
+
     @staticmethod
     def _finished(record: Dict) -> bool:
         return bool(record.get("ended_at")) or time.time() - record["last_activity"] >= IDLE_SECONDS

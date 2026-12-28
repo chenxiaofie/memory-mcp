@@ -142,7 +142,7 @@ memory_close_episode("Completed JWT login feature")
 
 | Hook | What it does | Timing |
 |------|-------------|--------|
-| SessionStart | Does nothing; kept for existing configs (episodes start with the first message) | ~0.3s |
+| SessionStart | Gives a new conversation the last 3 summaries and open items | ~0.3s |
 | UserPromptSubmit | Saves user message + attaches related memories | ~0.4s, waits 1.5s at most |
 | Stop | Saves assistant response | ~0.3s |
 | SessionEnd | Marks the episode as ended; also removes the project's trust flag, so Claude Code asks again next time | ~0.3s |

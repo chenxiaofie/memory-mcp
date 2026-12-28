@@ -101,7 +101,7 @@ Hook 每次都是新进程，加载 chromadb 就要 2 秒以上，向量模型�
 
 | Hook | 脚本 | 功能 |
 |------|------|------|
-| `SessionStart` | `session_start.py` | 空操作（情景在第一条消息时创建），保留是为了兼容现有配置 |
+| `SessionStart` | `session_start.py` | 新对话开场带入最近几次对话（读 `recent.json`，由服务写好） |
 | `UserPromptSubmit` | `auto_save.py` | 保存用户消息 |
 | `Stop` | `save_response.py` | 保存 Claude 回复 |
 | `SessionEnd` | `session_end.py` | 标记情景结束 + 移除项目信任状态 |
@@ -460,7 +460,7 @@ memory-mcp/                          # 项目根目录
 │   ├── server.py                   # MCP 服务入口
 │   ├── hooks/                      # Hook 脚本包（pip 安装后提供 CLI 入口点）
 │   │   ├── __init__.py
-│   │   ├── session_start.py        # SessionStart hook（空操作）
+│   │   ├── session_start.py        # SessionStart hook
 │   │   ├── auto_save.py            # UserPromptSubmit hook
 │   │   ├── save_response.py        # Stop hook
 │   │   ├── session_end.py          # SessionEnd hook
