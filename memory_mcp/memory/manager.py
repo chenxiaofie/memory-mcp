@@ -12,6 +12,7 @@ from typing import List, Dict, Optional, Any, Tuple
 from uuid import uuid4
 from ..sessions import SessionStore, locked
 from ..vector import VectorStore, is_encoder_ready
+from . import summarizer
 
 
 class MemoryManager:
@@ -85,6 +86,11 @@ class MemoryManager:
 
     # 自动确认的置信度阈值
     AUTO_CONFIRM_THRESHOLD = 0.85
+
+    # 总结失败几次后放弃（话题列表仍在）
+    MAX_SUMMARY_ATTEMPTS = 5
+    # 写总结时给模型看多少条已有结论，用来去重和更新
+    KNOWN_CONCLUSIONS_LIMIT = 200
 
     def __init__(
         self,
@@ -279,6 +285,9 @@ class MemoryManager:
         try:
             messages = self.sessions.messages(episode["id"])
             if messages or summary:
+                # 先存话题列表，马上就能搜到；Claude 的总结由 summarize_pending 随后补上
+                has_dialogue = {"user", "assistant"} <= {m["role"] for m in messages}
+                summary_status = "pending" if has_dialogue and not summary else "none"
                 summary = summary or self._generate_summary(episode, messages)
                 self.project_store.upsert(
                     doc_id=episode["id"],
@@ -294,6 +303,8 @@ class MemoryManager:
                         "closed_at": datetime.now().isoformat(),
                         # 一场对话隔得久会分成几段，靠它找到同场的其他段
                         "session_id": record["session_id"],
+                        "summary_status": summary_status,
+                        "summary_attempts": 0,
                     },
                 )
         except Exception:
@@ -302,6 +313,104 @@ class MemoryManager:
 
         claimed.unlink()
         return {**episode, "status": "completed", "summary": summary}
+
+    # ==================== 总结 ====================
+
+    def summarize_pending(self) -> int:
+        """
+        给已归档、还没总结的情景补上 Claude 写的总结，返回完成数量。
+        失败会抛异常并记一次，由调用方隔一段时间再试
+        """
+        if not summarizer.is_enabled():
+            return 0
+        # 开多个窗口就有多个服务，同一时间只让一个来写
+        with self.sessions.try_exclusive("summarize") as acquired:
+            if not acquired:
+                return 0
+            pending = [
+                e for e in self.list_all_episodes(order="asc", limit=None)
+                if e["metadata"].get("summary_status") == "pending"
+            ]
+            for episode in pending:
+                self._summarize(episode)
+            return len(pending)
+
+    def _summarize(self, episode: Dict):
+        episode_id, metadata = episode["id"], episode["metadata"]
+        try:
+            messages = self.sessions.messages(episode_id)
+            if not messages:  # 原始消息已被清理，没有可总结的
+                self.project_store.update(episode_id, metadata={"summary_status": "none"})
+                return
+            known = self._known_conclusions()
+            result = summarizer.summarize(messages, known, self._previous_summary(episode))
+            self._save_summary(episode, result, {k["id"] for k in known})
+        except Exception:
+            attempts = metadata.get("summary_attempts", 0) + 1
+            status = "failed" if attempts >= self.MAX_SUMMARY_ATTEMPTS else "pending"
+            self.project_store.update(
+                episode_id, metadata={"summary_attempts": attempts, "summary_status": status}
+            )
+            raise
+
+    def _known_conclusions(self) -> List[Dict]:
+        found = [
+            e
+            for store, types in (
+                (self.project_store, self.PROJECT_LEVEL_TYPES - {"Episode"}),
+                (self.user_store, self.USER_LEVEL_TYPES),
+            )
+            for entity_type in types
+            for e in store.get_by_type(entity_type, limit=None)
+        ]
+        found.sort(key=lambda e: e["metadata"].get("created_at", ""))
+        return found[-self.KNOWN_CONCLUSIONS_LIMIT:]
+
+    def _previous_summary(self, episode: Dict) -> Optional[str]:
+        """同一场对话的上一段"""
+        metadata = episode["metadata"]
+        earlier = [
+            e for e in self.list_all_episodes(order="desc", limit=None)
+            if e["metadata"].get("session_id") == metadata.get("session_id")
+            and e["metadata"]["created_at"] < metadata["created_at"]
+        ]
+        return earlier[0]["content"] if metadata.get("session_id") and earlier else None
+
+    def _save_summary(self, episode: Dict, result: Dict, known_ids: set):
+        episode_id, metadata = episode["id"], episode["metadata"]
+        entity_ids = [i for i in metadata.get("entity_ids", "").split(",") if i]
+
+        # 每条结论单独存一份，搜得到具体的事，也能单独作废
+        for entity_type, store, items in (
+            ("Decision", self.project_store, result["decisions"]),
+            ("Preference", self.user_store, result["preferences"]),
+        ):
+            for i, item in enumerate(items):
+                # 编号固定，中途断了重来时覆盖，不会存两遍
+                entity_id = f"ent_{episode_id}_{entity_type.lower()}_{i}"
+                store.upsert(entity_id, item["text"], {
+                    "type": entity_type,
+                    "status": "active",
+                    "reason": "对话总结",
+                    "related_ids": "",
+                    "episode_id": episode_id,
+                    "created_at": metadata["created_at"],
+                })
+                if entity_id not in entity_ids:
+                    entity_ids.append(entity_id)
+                for old_id in item["replaces"]:
+                    if old_id in known_ids and old_id != entity_id:  # 模型可能编出不存在的编号
+                        self.deprecate_entity(old_id, superseded_by=entity_id)
+
+        lines = [result["title"], result["summary"]]
+        if result["open_items"]:
+            lines += ["没做完的：", *(f"- {t}" for t in result["open_items"])]
+        self.project_store.upsert(episode_id, "\n".join(lines), {
+            **metadata,
+            "title": result["title"],
+            "entity_ids": ",".join(entity_ids),
+            "summary_status": "done",
+        })
 
     @staticmethod
     def _generate_summary(episode: Dict, messages: List[Dict]) -> str:
@@ -599,7 +708,7 @@ class MemoryManager:
     def list_all_episodes(
         self,
         order: str = "desc",
-        limit: int = 100
+        limit: Optional[int] = 100
     ) -> List[Dict]:
         """
         列出所有情景（按时间排序，不依赖语义搜索）

@@ -17,6 +17,7 @@ from mcp.types import (
     ResourceTemplate,
 )
 
+from .hooks._common import log_error
 from .memory import MemoryManager
 from .sessions import resolve_project_path
 
@@ -102,6 +103,8 @@ def get_manager() -> MemoryManager:
 
 # 每隔多久检查一次有没有可归档的情景（秒）
 ARCHIVE_INTERVAL = 60
+# 总结失败（没网、额度用完）后隔多久再试（秒）
+SUMMARY_RETRY_INTERVAL = 30 * 60
 
 
 def start_archiver():
@@ -120,7 +123,23 @@ def start_archiver():
                 print(f"[memory-mcp] Archive error: {e}", file=sys.stderr)
             time.sleep(ARCHIVE_INTERVAL if is_encoder_ready() else 2)
 
+    def run_summarizer():
+        """单独一个线程：写一份要十几秒到几分钟，不能耽误归档"""
+        while True:
+            delay = ARCHIVE_INTERVAL
+            try:
+                if is_encoder_ready():
+                    count = get_manager().summarize_pending()
+                    if count:
+                        print(f"[memory-mcp] Summarized {count} episode(s)", file=sys.stderr)
+            except Exception as e:
+                print(f"[memory-mcp] Summary error: {e}", file=sys.stderr)
+                log_error("summarizer", e)
+                delay = SUMMARY_RETRY_INTERVAL
+            time.sleep(delay)
+
     threading.Thread(target=run_archiver, daemon=True, name="archiver").start()
+    threading.Thread(target=run_summarizer, daemon=True, name="summarizer").start()
 
 
 # ==================== 工具定义 ====================

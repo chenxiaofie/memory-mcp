@@ -118,6 +118,20 @@ class SessionStore:
                     self._lock_depth = 0
                     _unlock(f)
 
+    @contextmanager
+    def try_exclusive(self, name: str):
+        """抢占一件耗时的后台工作，抢不到得到 False。与 lock() 无关，不会挡住存消息"""
+        with open(self.sessions_dir / f".{name}.lock", "a+b") as f:
+            try:
+                _try_lock(f)
+            except OSError:
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                _unlock(f)
+
     # ---------- 读写单个情景文件 ----------
 
     def _path(self, episode_id: str) -> Path:

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- 情景归档后由 Claude 写总结，并把决定和喜好拆成单条结论；新结论会让被推翻的旧结论失效。
+  调用本机 `claude` 命令，占用现有账号额度；`MEMORY_MCP_SUMMARY_MODEL` 可换模型，设为 `off` 关闭
+
 ### Fixed
 
 - 会话刚开始几秒就被误判为已关闭，后续消息丢失归属
