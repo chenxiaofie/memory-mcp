@@ -8,6 +8,8 @@ import sys
 import json
 import asyncio
 from typing import Any
+
+import anyio
 from mcp.server import Server
 from mcp.server.stdio import stdio_server
 from mcp.types import (
@@ -149,9 +151,13 @@ def start_recall_service():
     from .vector import is_encoder_ready
 
     def run():
+        manager = get_manager()  # 趁模型在另一个进程里加载，先把数据库打开
         while not is_encoder_ready():
-            time.sleep(1)
-        manager = get_manager()
+            time.sleep(0.1)
+        try:
+            manager.recall_related("预热", [])  # 第一次查询要加载索引，别让用户的第一句话来等
+        except Exception as e:
+            log_error("recall warmup", e)
         recall_service.serve(manager.project_path, manager.recall_related)
 
     threading.Thread(target=run, daemon=True, name="recall-start").start()
@@ -642,13 +648,6 @@ async def read_resource(uri: str) -> str:
 def warmup_background():
     """
     后台预热：在独立进程中加载编码器，不阻塞主进程
-
-    优化策略：使用 ProcessPoolExecutor 在子进程中加载模型，
-    彻底避免 GIL 阻塞主线程
-
-    注意：不再立即初始化 MemoryManager（会打开 ChromaDB），
-    改为延迟初始化，避免与 hooks 争抢数据库锁。
-    MemoryManager 会在第一次调用工具时通过 get_manager() 初始化。
     """
     import sys
     import time
@@ -674,10 +673,6 @@ def warmup_background():
         start = time.time()
         log("[memory-mcp] Warmup: initializing...")
 
-        # 注意：不再立即初始化 MemoryManager，改为延迟初始化
-        # 这样可以让 SessionStart hook 先完成，避免 ChromaDB 锁冲突
-        log("[memory-mcp] MemoryManager will be initialized on first tool call (lazy init)")
-
         # 启动编码器预热（在独立进程中，不阻塞主进程）
         log("[memory-mcp] Starting encoder warmup (subprocess, won't block main process)...")
         start_encoder_warmup()
@@ -687,8 +682,24 @@ def warmup_background():
         log(f"[memory-mcp] Warmup error: {e}")
 
 
+def private_stdin():
+    """
+    把标准输入换到私有句柄上读，原来的位置改接空设备
+
+    Windows 上，一个线程正在读管道时，别的线程加载 numpy、chromadb 这类 DLL 会卡住，
+    直到对方再发来一条消息：DLL 初始化要查询标准输入，而同一管道上的操作得排队。
+    """
+    fd = os.dup(0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    return open(fd, encoding="utf-8", errors="replace")
+
+
 async def main():
     """主入口"""
+    stdin = anyio.wrap_file(private_stdin()) if sys.platform == "win32" else None
+
     # 启动父进程监控（关键！防止成为僵尸进程）
     start_parent_monitor()
 
@@ -703,7 +714,7 @@ async def main():
         start_archiver()
         start_recall_service()
 
-        async with stdio_server() as (read_stream, write_stream):
+        async with stdio_server(stdin) as (read_stream, write_stream):
             await server.run(
                 read_stream,
                 write_stream,

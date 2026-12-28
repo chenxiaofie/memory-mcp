@@ -30,7 +30,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 1. 初始化（仅首次需要）
 
-下载向量模型（~400MB，只需运行一次）：
+下载向量模型（~480MB，只需运行一次）：
 
 ```bash
 uvx --from chenxiaofie-memory-mcp memory-mcp-init

@@ -357,7 +357,7 @@ MCP 服务在编码器就绪后每分钟检查一次 `sessions/`：
 
 | 项目 | 值 |
 |------|-----|
-| **库** | `sentence-transformers` |
+| **库** | 无，用 `numpy` 直接推理（`vector/_bert.py`），分词用 `tokenizers` |
 | **模型** | `paraphrase-multilingual-MiniLM-L12-v2` |
 | **向量维度** | 384 维 |
 | **语言支持** | 50+ 语言（含中文） |
@@ -383,21 +383,20 @@ MCP 服务在编码器就绪后每分钟检查一次 `sessions/`：
 │  服务启动                                                        │
 │     │                                                           │
 │     ├── 主进程：asyncio 事件循环（处理 MCP 请求）                 │
-│     │   └── ChromaDB 连接就绪                                   │
+│     │   └── 后台线程同时打开 ChromaDB                           │
 │     │   └── 不需要编码器的操作立即可用 ✓                         │
 │     │   └── 不受 GIL 阻塞，响应迅速                              │
 │     │                                                           │
 │     └── 后台线程调用 _start_worker()                             │
 │         └── subprocess.Popen 启动 _encoder_worker.py            │
 │         └── 显式创建 stdin/stdout PIPE（不继承 MCP stdio）       │
-│         └── 工作进程加载 SentenceTransformer 模型                │
+│         └── 工作进程加载模型（numpy，约 2 秒）                   │
 │         └── 发送 {"status": "ready"} 表示就绪                    │
 │         └── 之后通过 JSON 行协议处理编码请求                     │
 │                                                                 │
 │  通信协议（JSON Lines over stdin/stdout PIPE）：                  │
-│     请求: {"text": "..."} 或 {"texts": [...]}                   │
-│     响应: {"vector": [...]} 或 {"vectors": [[...], ...]}        │
-│     退出: {"cmd": "quit"}                                        │
+│     请求: {"text": "..."}                                        │
+│     响应: {"vector": [...]} 或 {"error": "..."}                  │
 │                                                                 │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -408,9 +407,17 @@ MCP 服务在编码器就绪后每分钟检查一次 `sessions/`：
 |------|------|------|
 | v1 | 后台线程加载模型 | GIL 阻塞：模型加载时主线程无法响应 MCP 请求 |
 | v2 | `ProcessPoolExecutor(spawn)` | MCP stdio 管道继承：子进程在 Windows MCP 环境下卡死在 multiprocessing bootstrap 阶段 |
-| **v3** | **`subprocess.Popen` + 独立工作脚本** | **当前方案，稳定运行** |
+| v3 | `subprocess.Popen` + 独立工作脚本 | 每次打开都要加载 torch 等库，十几秒到几十秒 |
+| **v4** | **工作进程内改用 numpy 推理** | **当前方案** |
 
-**v3 方案优势：**
+**为什么不用 sentence-transformers：** 模型本身读进来不到 2 秒，其余时间都在加载 torch 和 transformers。
+推理只需要一百来行 numpy，结果与它一致（`tests/test_bert.py` 有它算出的参考值）。
+只支持平均池化的 BERT 类模型，换别的结构要改 `_bert.py`。
+
+**Windows 上的标准输入：** 主线程读 MCP 管道时，别的线程加载 numpy、chromadb 这类 DLL 会卡住，
+所以服务启动时先把标准输入换到私有句柄上（`server.private_stdin`）。
+
+**独立工作进程的好处：**
 - 显式创建新的 stdin/stdout PIPE，完全不继承 MCP 的 stdio 管道
 - 工作进程是普通 Python 脚本（`_encoder_worker.py`），无 multiprocessing 框架开销
 - 通过简单的 JSON Lines 协议通信，可靠且易于调试

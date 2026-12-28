@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- 向量模型改用 numpy 直接推理，不再依赖 sentence-transformers 和 torch：启动从十几秒到几十秒降到几秒，
+  内存减半，安装包小得多。模型和计算结果不变，已有的记忆库照常使用
 - hook 只追加文件；归档改由 MCP 服务在后台完成
 - 同一场对话的多个情景通过 `session_id` 关联
 - 消息保留行内代码，长度上限由 2000 提到 8000

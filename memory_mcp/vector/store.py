@@ -8,8 +8,6 @@
 3. 模型加载在子进程中，不占用主进程 GIL
 """
 
-import chromadb
-from chromadb.config import Settings
 from typing import List, Dict, Optional, Any
 from pathlib import Path
 import json
@@ -180,6 +178,10 @@ class VectorStore:
                 conn.close()
         except Exception:
             pass
+
+        # 加载它要一两秒，放到真正用时，别拖慢服务启动
+        import chromadb
+        from chromadb.config import Settings
 
         self.client = chromadb.PersistentClient(
             path=str(self.db_path),

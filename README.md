@@ -30,7 +30,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 
 ### 1. Initialize (First Time Only)
 
-Download the vector model (~400MB, one-time):
+Download the vector model (~480MB, one-time):
 
 ```bash
 uvx --from chenxiaofie-memory-mcp memory-mcp-init
