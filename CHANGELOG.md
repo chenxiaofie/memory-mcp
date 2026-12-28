@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- 情景归档后由 Claude 写总结，并把决定和喜好拆成单条结论；新结论会让被推翻的旧结论失效。
-  调用本机 `claude` 命令，占用现有账号额度；`MEMORY_MCP_SUMMARY_MODEL` 可换模型，设为 `off` 关闭
+- 情景归档后可由大模型写总结（默认关闭），并把决定和喜好拆成单条结论；新结论会让被推翻的旧结论失效。
+  `MEMORY_MCP_SUMMARY` 设为 `claude` 用本机 Claude 账号，设为 `openai` 用任何兼容 OpenAI 接口的服务
 
 - 自动想起：用户说话时，hook 向常驻服务查询相关记忆并附给 Claude；不够相关的不给，同一段对话不重复给
 

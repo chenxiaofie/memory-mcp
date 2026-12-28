@@ -14,6 +14,7 @@ def reply(decisions=(), preferences=(), open_items=()):
 def manager(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     monkeypatch.setattr(vector_store, "encode_text", lambda text, timeout=60: [float(len(text)), 1.0, 0.5])
+    monkeypatch.setattr(summarizer, "PROVIDER", "claude")
     monkeypatch.setattr(summarizer, "is_enabled", lambda: True)
     return MemoryManager(str(tmp_path / "project"), str(tmp_path / "user"))
 

@@ -285,9 +285,10 @@ class MemoryManager:
         try:
             messages = self.sessions.messages(episode["id"])
             if messages or summary:
-                # 先存话题列表，马上就能搜到；Claude 的总结由 summarize_pending 随后补上
+                # 先存话题列表，马上就能搜到；大模型的总结由 summarize_pending 随后补上
                 has_dialogue = {"user", "assistant"} <= {m["role"] for m in messages}
-                summary_status = "pending" if has_dialogue and not summary else "none"
+                wanted = summarizer.PROVIDER != "off" and has_dialogue and not summary
+                summary_status = "pending" if wanted else "none"
                 summary = summary or self._generate_summary(episode, messages)
                 self.project_store.upsert(
                     doc_id=episode["id"],
@@ -318,7 +319,7 @@ class MemoryManager:
 
     def summarize_pending(self) -> int:
         """
-        给已归档、还没总结的情景补上 Claude 写的总结，返回完成数量。
+        给已归档、还没总结的情景补上大模型写的总结，返回完成数量。
         失败会抛异常并记一次，由调用方隔一段时间再试
         """
         if not summarizer.is_enabled():
@@ -579,7 +580,7 @@ class MemoryManager:
     def recall_related(self, query: str, exclude: List[str]) -> List[Dict]:
         """
         主动带出相关记忆，没有够相关的就返回空列表。
-        只用单条结论和 Claude 写过总结的情景；只有话题列表的旧情景没有信息量
+        只用单条结论和大模型写过总结的情景；只有话题列表的旧情景没有信息量
         """
         entities = {"$and": [{"type": {"$ne": "Episode"}}, {"status": "active"}]}
         episodes = {"$and": [{"type": "Episode"}, {"summary_status": "done"}]}

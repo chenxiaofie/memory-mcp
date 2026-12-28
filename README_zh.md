@@ -86,17 +86,33 @@ claude mcp list
 ```
 用户消息   ──► 保存（hook，只追加文件）
 Claude 回复 ──► 保存（hook，只追加文件）
-会话结束 / 闲置 1 小时 ──► MCP 服务归档情景 ──► 可用 memory_recall 检索
+会话结束 / 闲置 1 小时 ──► MCP 服务归档情景 ──► 大模型写总结（可选）
+下次说话   ──► hook 向 MCP 服务查询 ──► 相关记忆自动附给 Claude
 ```
 
-- **情景 (Episodes)**：每次对话会话是一个"情景"，结束时自动生成摘要
+- **情景 (Episodes)**：每次对话会话是一个"情景"；隔 1 小时以上再聊会另起一段，并与前一段关联
 - **实体 (Entities)**：从对话中提取的结构化知识（决策、偏好、概念等）
-
-情景归档后，服务会调用本机的 `claude` 命令写一份总结，并把定下来的事和你的喜好拆成单条实体；新结论会让被推翻的旧结论失效。这会把该段对话发给 Claude，并占用你现有账号的额度。环境变量 `MEMORY_MCP_SUMMARY_MODEL` 可换模型（默认 `sonnet`），设为 `off` 关闭，只保留话题列表。
-
-每次你说话时，hook 会向正在运行的服务查询相关记忆并附给 Claude（只走本机，服务没就绪或 1.5 秒内没答复就跳过）。不够相关的不给，同一段对话里不重复给。
 - **双层存储**：用户级（跨项目共享）+ 项目级（项目隔离）
 - **语义检索**：基于向量的语义搜索，自动找到相关的历史上下文
+
+### 自动想起
+
+每次你说话时，hook 会向正在运行的服务查询相关记忆并附给 Claude（只走本机，服务没就绪或 1.5 秒内没答复就跳过）。不够相关的不给，同一段对话里不重复给。只会带出单条实体和写过总结的情景，所以**建议开启下面的总结**，否则能自动想起的很少。
+
+### 总结（可选，默认关闭）
+
+情景归档后，可以让大模型写一份总结，并把定下来的事和你的喜好拆成单条实体；新结论会让被推翻的旧结论失效。开启后，每段对话会发给你选的服务，并占用它的额度。不开启时只保留话题列表。在 MCP 服务的环境变量里设置：
+
+| 变量 | 说明 |
+|---|---|
+| `MEMORY_MCP_SUMMARY` | `off`（默认）、`claude`（本机 `claude` 命令，用现有账号）、`openai`（任何兼容 OpenAI 接口的服务，如 DeepSeek、通义、Kimi、本机 Ollama） |
+| `MEMORY_MCP_SUMMARY_MODEL` | 模型名。`claude` 默认 `sonnet`；`openai` 必填 |
+| `MEMORY_MCP_SUMMARY_BASE_URL` | 仅 `openai`，如 `http://localhost:11434/v1` |
+| `MEMORY_MCP_SUMMARY_API_KEY` | 仅 `openai`，本机服务可不填 |
+
+```bash
+claude mcp add memory-mcp -s user -e MEMORY_MCP_SUMMARY=claude -- uvx --from chenxiaofie-memory-mcp memory-mcp
+```
 
 ## 使用方式
 
@@ -126,10 +142,10 @@ memory_close_episode("完成登录功能开发")
 
 | Hook | 作用 | 耗时 |
 |------|-----|------|
-| SessionStart | 创建新情景 | ~50ms |
-| UserPromptSubmit | 保存用户消息 + 检索相关记忆 | ~1-2s |
-| Stop | 保存 Claude 回复 | ~1s |
-| SessionEnd | 发送情景关闭信号 | ~50ms |
+| SessionStart | 不做事，保留是为了兼容旧配置（情景在第一条消息时创建） | ~0.3s |
+| UserPromptSubmit | 保存用户消息 + 带出相关记忆 | ~0.4s，最多等 1.5s |
+| Stop | 保存 Claude 回复 | ~0.3s |
+| SessionEnd | 标记情景结束；并移除本项目的信任标记，下次打开时 Claude Code 会重新询问是否信任 | ~0.3s |
 
 ## 工具列表
 
@@ -166,8 +182,10 @@ memory_close_episode("完成登录功能开发")
 
 ## 存储位置
 
-- **用户级**：`~/.claude-memory/`
+- **用户级**：`~/.claude-memory/`（Windows 为 `%APPDATA%\claude-memory`）
 - **项目级**：`{项目根目录}/.claude/memory/`
+
+项目级目录里有完整的对话原文，建议加进 `.gitignore`。
 
 <details>
 <summary>备选：从源码安装</summary>

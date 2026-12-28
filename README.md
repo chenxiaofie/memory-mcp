@@ -86,17 +86,33 @@ That's it! Start a new Claude Code session and your conversations will be automa
 ```
 User Message  ──► Save (hook, file append only)
 Claude Reply  ──► Save (hook, file append only)
-Session End / 1h idle ──► MCP server archives the episode ──► searchable via memory_recall
+Session End / 1h idle ──► MCP server archives the episode ──► LLM writes a summary (optional)
+Next prompt   ──► hook asks the MCP server ──► related memories attached for Claude
 ```
 
-- **Episodes**: Each conversation session is an "episode" with auto-generated summaries
+- **Episodes**: Each conversation session is an "episode"; replying after more than an hour starts a new one linked to the previous
 - **Entities**: Key knowledge extracted from conversations (decisions, preferences, concepts)
-
-After an episode is archived, the server calls your local `claude` command to write a summary and splits decisions and preferences into separate entities; new conclusions deprecate the ones they overturn. This sends the conversation to Claude and uses your existing account's quota. Set `MEMORY_MCP_SUMMARY_MODEL` to change the model (default `sonnet`), or to `off` to keep only a list of topics.
-
-On each prompt, the hook asks the running server for related memories and attaches them for Claude (local only; skipped if the server is not ready or takes over 1.5 seconds). Weak matches are left out, and nothing is offered twice in the same episode.
 - **Dual-layer storage**: User-level (shared across projects) + Project-level (isolated per project)
 - **Semantic search**: Vector-based retrieval finds relevant past context
+
+### Automatic recall
+
+On each prompt, the hook asks the running server for related memories and attaches them for Claude (local only; skipped if the server is not ready or takes over 1.5 seconds). Weak matches are left out, and nothing is offered twice in the same episode. Only individual entities and episodes with a written summary are offered, so **enabling summaries below is recommended**; otherwise very little is recalled automatically.
+
+### Summaries (optional, off by default)
+
+after an episode is archived, an LLM can write a summary and split decisions and preferences into separate entities; new conclusions deprecate the ones they overturn. When enabled, each conversation is sent to the service you choose and uses its quota. When disabled, only a list of topics is kept. Set these environment variables on the MCP server:
+
+| Variable | Description |
+|---|---|
+| `MEMORY_MCP_SUMMARY` | `off` (default), `claude` (local `claude` command, existing account), or `openai` (any OpenAI-compatible service, such as DeepSeek, Qwen, Kimi, or local Ollama) |
+| `MEMORY_MCP_SUMMARY_MODEL` | Model name. Defaults to `sonnet` for `claude`; required for `openai` |
+| `MEMORY_MCP_SUMMARY_BASE_URL` | `openai` only, e.g. `http://localhost:11434/v1` |
+| `MEMORY_MCP_SUMMARY_API_KEY` | `openai` only; optional for local services |
+
+```bash
+claude mcp add memory-mcp -s user -e MEMORY_MCP_SUMMARY=claude -- uvx --from chenxiaofie-memory-mcp memory-mcp
+```
 
 ## Usage
 
@@ -126,10 +142,10 @@ memory_close_episode("Completed JWT login feature")
 
 | Hook | What it does | Timing |
 |------|-------------|--------|
-| SessionStart | Creates a new episode | ~50ms |
-| UserPromptSubmit | Saves user message + retrieves related memories | ~1-2s |
-| Stop | Saves assistant response | ~1s |
-| SessionEnd | Signals episode closure | ~50ms |
+| SessionStart | Does nothing; kept for existing configs (episodes start with the first message) | ~0.3s |
+| UserPromptSubmit | Saves user message + attaches related memories | ~0.4s, waits 1.5s at most |
+| Stop | Saves assistant response | ~0.3s |
+| SessionEnd | Marks the episode as ended; also removes the project's trust flag, so Claude Code asks again next time | ~0.3s |
 
 ## Tools Reference
 
@@ -166,8 +182,10 @@ memory_close_episode("Completed JWT login feature")
 
 ## Storage Locations
 
-- **User-level**: `~/.claude-memory/`
+- **User-level**: `~/.claude-memory/` (`%APPDATA%\claude-memory` on Windows)
 - **Project-level**: `{project-root}/.claude/memory/`
+
+The project-level folder holds full conversation text; consider adding it to `.gitignore`.
 
 <details>
 <summary>Alternative: Install from source</summary>

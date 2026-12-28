@@ -695,6 +695,11 @@ async def main():
     try:
         # 后台预热：不阻塞服务启动，模型在后台线程加载
         warmup_background()
+        from .memory import summarizer
+        problem = summarizer.config_problem()
+        if problem:
+            print(f"[memory-mcp] Summary disabled: {problem}", file=sys.stderr)
+            log_error("summarizer", RuntimeError(problem))
         start_archiver()
         start_recall_service()
 
